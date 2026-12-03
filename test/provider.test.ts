@@ -478,6 +478,28 @@ describe("editImage", () => {
     expect(form.get("input_fidelity")).toBe("high");
   });
 
+  it("omits input_fidelity for gpt-image-2+ models but keeps it for gpt-image-1/1.5", async () => {
+    const source = buildDataUrl("image/png", PNG_BYTES);
+    const keepModels = ["gpt-image-1", "gpt-image-1-mini", "openai/gpt-image-1.5"];
+    const omitModels = ["gpt-image-2", "gpt-image-2.5-flare", "openai/gpt-image-2.6-sunburst", "gpt-image-3"];
+    mockFetch(
+      jsonResponse(404, {}),
+      ...Array.from({ length: keepModels.length + omitModels.length }, () =>
+        jsonResponse(200, { data: [{ b64_json: PNG_B64 }] }),
+      ),
+    );
+    const provider = new OpenAiCompatibleProvider(customConfig);
+
+    for (const model of keepModels) {
+      await provider.editImage({ prompt: "edit", model, imageUrls: [source], inputFidelity: "high" });
+      expect(formOf(calls[calls.length - 1]!).get("input_fidelity"), model).toBe("high");
+    }
+    for (const model of omitModels) {
+      await provider.editImage({ prompt: "edit", model, imageUrls: [source], inputFidelity: "high" });
+      expect(formOf(calls[calls.length - 1]!).get("input_fidelity"), model).toBeNull();
+    }
+  });
+
   it("falls back to multimodal chat content when /images is missing", async () => {
     mockFetch(
       jsonResponse(404, {}),

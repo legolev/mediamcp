@@ -167,7 +167,7 @@ export class OpenAiCompatibleProvider implements MediaProvider {
       form.set("mask", mask.blob, mask.filename);
     }
     for (const [key, value] of Object.entries(optionFields(req))) form.set(key, String(value));
-    if (req.inputFidelity) form.set("input_fidelity", req.inputFidelity);
+    if (req.inputFidelity && !isGptImage2Plus(req.model)) form.set("input_fidelity", req.inputFidelity);
     return form;
   }
 
@@ -450,7 +450,7 @@ function backoffMs(attempt: number): number {
   return 500 * 2 ** (attempt - 1) + Math.random() * 250;
 }
 
-  /** Shared GPT-image controls: an OpenAI API body fragment (snake_case, skip unset). */
+/** Shared GPT-image controls: an OpenAI API body fragment (snake_case, skip unset). */
 function optionFields(req: GenerateImageRequest | EditImageRequest): JsonRecord {
   const body: JsonRecord = {};
   if (req.size) body.size = req.size;
@@ -459,6 +459,12 @@ function optionFields(req: GenerateImageRequest | EditImageRequest): JsonRecord 
   if (req.outputFormat) body.output_format = req.outputFormat;
   if (req.outputCompression !== undefined) body.output_compression = req.outputCompression;
   return body;
+}
+
+/** gpt-image-2+ models reject input_fidelity on /images/edits. */
+function isGptImage2Plus(model: string): boolean {
+  const match = /\bgpt-image-(\d+)(?:\D|$)/i.exec(model);
+  return match !== null && Number(match[1]) >= 2;
 }
 
 function sleep(ms: number): Promise<void> {
