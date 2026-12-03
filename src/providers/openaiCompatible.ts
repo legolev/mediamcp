@@ -22,6 +22,7 @@ const GENERATE_STRATEGIES: ImageStrategy[] = ["images", "generations", "chat"];
 const EDIT_STRATEGIES: ImageStrategy[] = ["images", "edits", "chat"];
 /** OpenRouter's /images handles editing; probing multipart /images/edits there only costs a round trip. */
 const OPENROUTER_EDIT_STRATEGIES: ImageStrategy[] = ["images", "chat"];
+const EXPLICIT_SIZE_RE = /^\d+x\d+$/i;
 const MAX_ATTEMPTS = 3;
 const MAX_RETRY_AFTER_MS = 15_000;
 
@@ -107,10 +108,12 @@ export class OpenAiCompatibleProvider implements MediaProvider {
     imageUrls: string[],
   ): Promise<GeneratedImage> {
     const aspectRatio = "aspectRatio" in req ? req.aspectRatio : undefined;
+    const hasExplicitSize = typeof req.size === "string" && EXPLICIT_SIZE_RE.test(req.size.trim());
     // Only the dedicated /images endpoint takes aspect_ratio as a parameter;
-    // for the other shapes the ratio is expressed in the prompt.
+    // for the other shapes the ratio is expressed in the prompt (unless an explicit
+    // WxH size already sets exact dimensions on /images/generations).
     const prompt =
-      aspectRatio && strategy !== "images"
+      aspectRatio && strategy !== "images" && !(strategy === "generations" && hasExplicitSize)
         ? `${req.prompt}\n\nRender the image with a ${aspectRatio} aspect ratio.`
         : req.prompt;
 
@@ -123,16 +126,15 @@ export class OpenAiCompatibleProvider implements MediaProvider {
 
     if (strategy === "images" || strategy === "generations") {
       const body: JsonRecord = { model: req.model, prompt };
+      Object.assign(body, optionFields(req));
       if (strategy === "images") {
-        if (aspectRatio) body.aspect_ratio = aspectRatio;
+        // OpenRouter's /images returns 400 when an explicit WxH size disagrees with aspect_ratio.
+        if (aspectRatio && !hasExplicitSize) body.aspect_ratio = aspectRatio;
         if (imageUrls.length > 0) {
           body.input_references = imageUrls.map((url) => ({ type: "image_url", image_url: { url } }));
         }
-      } else {
-        // OpenAI-specific controls go only to the classic endpoint; OpenRouter's
-        // /images route may reject unknown fields.
-        Object.assign(body, optionFields(req));
-        if ("moderation" in req && req.moderation) body.moderation = req.moderation;
+      } else if ("moderation" in req && req.moderation) {
+        body.moderation = req.moderation;
       }
       const path = strategy === "images" ? "/images" : "/images/generations";
       const json = await this.postJson(path, body, req.model);

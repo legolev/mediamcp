@@ -98,15 +98,58 @@ describe("generateImage", () => {
     expect(body.outputCompression).toBeUndefined(); // snake_case on the wire
   });
 
-  it("keeps OpenAI-only controls off the OpenRouter /images route", async () => {
+  it("forwards output controls to /images while keeping moderation off /images", async () => {
     mockFetch(jsonResponse(200, { data: [{ b64_json: PNG_B64 }] }));
     const provider = new OpenAiCompatibleProvider(config);
-    await provider.generateImage({ prompt: "an otter", model: "m", size: "1536x864", quality: "high" });
+    await provider.generateImage({
+      prompt: "an otter",
+      model: "m",
+      size: "1536x864",
+      quality: "high",
+      background: "opaque",
+      outputFormat: "webp",
+      outputCompression: 80,
+      moderation: "low",
+    });
 
     expect(new URL(calls[0]!.url).pathname).toBe("/api/v1/images");
     const body = bodyOf(calls[0]!);
-    expect(body.size).toBeUndefined();
-    expect(body.quality).toBeUndefined();
+    expect(body).toMatchObject({
+      size: "1536x864",
+      quality: "high",
+      background: "opaque",
+      output_format: "webp",
+      output_compression: 80,
+    });
+    expect(body.moderation).toBeUndefined();
+  });
+
+  it("omits aspect_ratio on /images when an explicit WxH size is set, but keeps it for size='auto'", async () => {
+    mockFetch(
+      jsonResponse(200, { data: [{ b64_json: PNG_B64 }] }),
+      jsonResponse(200, { data: [{ b64_json: PNG_B64 }] }),
+    );
+    const provider = new OpenAiCompatibleProvider(config);
+    await provider.generateImage({
+      prompt: "wide scene",
+      model: "m",
+      size: "1536x864",
+      aspectRatio: "1:1",
+    });
+    await provider.generateImage({
+      prompt: "auto scene",
+      model: "m",
+      size: "auto",
+      aspectRatio: "16:9",
+    });
+
+    const explicitBody = bodyOf(calls[0]!);
+    expect(explicitBody.size).toBe("1536x864");
+    expect(explicitBody.aspect_ratio).toBeUndefined();
+
+    const autoBody = bodyOf(calls[1]!);
+    expect(autoBody.size).toBe("auto");
+    expect(autoBody.aspect_ratio).toBe("16:9");
   });
 
   it("falls back to chat/completions when image endpoints are missing, and remembers", async () => {
@@ -194,6 +237,36 @@ describe("editImage", () => {
 
     const body = bodyOf(calls[0]!);
     expect(body.input_references).toEqual([{ type: "image_url", image_url: { url: source } }]);
+  });
+
+  it("forwards output controls to /images on editImage while omitting edits-only mask/input_fidelity", async () => {
+    mockFetch(jsonResponse(200, { data: [{ b64_json: PNG_B64 }] }));
+    const provider = new OpenAiCompatibleProvider(config);
+    const source = buildDataUrl("image/png", PNG_BYTES);
+    await provider.editImage({
+      prompt: "make it night",
+      model: "m",
+      imageUrls: [source],
+      maskUrl: source,
+      size: "1024x1024",
+      quality: "high",
+      background: "transparent",
+      outputFormat: "png",
+      outputCompression: 90,
+      inputFidelity: "high",
+    });
+
+    const body = bodyOf(calls[0]!);
+    expect(body).toMatchObject({
+      size: "1024x1024",
+      quality: "high",
+      background: "transparent",
+      output_format: "png",
+      output_compression: 90,
+      input_references: [{ type: "image_url", image_url: { url: source } }],
+    });
+    expect(body.mask).toBeUndefined();
+    expect(body.input_fidelity).toBeUndefined();
   });
 
   it("uploads multipart to /images/edits when the dedicated /images endpoint is missing", async () => {
