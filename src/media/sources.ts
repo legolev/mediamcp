@@ -44,11 +44,65 @@ export interface FetchSourceOptions {
   trustContentType?: boolean;
 }
 
+/** Status-less failure while fetching a remote image source on the host. */
+export class SourceFetchError extends MediaMcpError {
+  constructor(message: string) {
+    super(message);
+    this.name = "SourceFetchError";
+  }
+}
+
+async function readCappedBytes(response: Response, origin: string): Promise<Uint8Array> {
+  const header = response.headers.get("content-length");
+  if (header !== null && header.trim() !== "") {
+    const declared = Number(header);
+    if (Number.isFinite(declared) && declared > MAX_SOURCE_BYTES) {
+      await response.body?.cancel().catch(() => {});
+      throw new SourceFetchError(`Source image ${origin} exceeds the ${MAX_MB} MB limit.`);
+    }
+  }
+
+  if (!response.body) return new Uint8Array(0);
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > MAX_SOURCE_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new SourceFetchError(`Source image ${origin} exceeds the ${MAX_MB} MB limit.`);
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    if (error instanceof SourceFetchError) throw error;
+    await reader.cancel().catch(() => {});
+    const message = error instanceof Error ? error.message : String(error);
+    throw new SourceFetchError(`Failed to fetch source image ${origin}: ${message}`);
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (chunks.length === 1) return chunks[0]!;
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
 /**
  * Fetch a remote image source on the host, size-capped and validated. This is the one
  * host-side source fetch: edit_image uses it with redirect: "error" for https sources,
  * loadImageSource uses it with the Content-Type fallback for localhost URLs. Errors are
- * status-less MediaMcpError so callers never mistake them for an API failure.
+ * status-less SourceFetchError (MediaMcpError) so callers never mistake them for an API failure.
  */
 export async function fetchSourceImage(
   url: string | URL,
@@ -58,7 +112,7 @@ export async function fetchSourceImage(
   try {
     target = typeof url === "string" ? new URL(url) : url;
   } catch {
-    throw new MediaMcpError(`Failed to fetch source image ${String(url)}: invalid URL.`);
+    throw new SourceFetchError(`Failed to fetch source image ${String(url)}: invalid URL.`);
   }
 
   let response: Response;
@@ -69,19 +123,20 @@ export async function fetchSourceImage(
       signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
     });
   } catch (error) {
-    throw new MediaMcpError(`Failed to fetch source image ${target.origin}: ${(error as Error).message}`);
+    const message = error instanceof Error ? error.message : String(error);
+    throw new SourceFetchError(`Failed to fetch source image ${target.origin}: ${message}`);
   }
   if (!response.ok) {
-    throw new MediaMcpError(`Failed to fetch source image ${target.origin}: HTTP ${response.status}.`);
+    await response.body?.cancel().catch(() => {});
+    throw new SourceFetchError(`Failed to fetch source image ${target.origin}: HTTP ${response.status}.`);
   }
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.length > MAX_SOURCE_BYTES) {
-    throw new MediaMcpError(`Source image ${target.origin} exceeds the ${MAX_MB} MB limit.`);
-  }
-  const fallback = options.trustContentType ? response.headers.get("content-type")?.split(";")[0] ?? null : null;
+  const bytes = await readCappedBytes(response, target.origin);
+  const fallback = options.trustContentType
+    ? (response.headers.get("content-type")?.split(";")[0]?.trim() ?? null)
+    : null;
   const mime = sniffImageMime(bytes) ?? fallback;
   if (!mime || !mime.startsWith("image/")) {
-    throw new MediaMcpError(`Source image ${target.origin} is not a PNG, JPEG, WebP, or GIF image.`);
+    throw new SourceFetchError(`Source image ${target.origin} is not a PNG, JPEG, WebP, or GIF image.`);
   }
   return { bytes, mime };
 }
