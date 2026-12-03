@@ -93,4 +93,24 @@ describe("advertised tool schemas", () => {
     expect(input.required).toContain("prompt");
     expect(input.properties?.prompt).toMatchObject({ type: "string" });
   });
+
+  it("advertises moderation on generate_image only", async () => {
+    const tools = await advertisedTools("2020-12");
+    const properties = (name: string) =>
+      (tools.find((tool) => tool.name === name)?.inputSchema as { properties?: Record<string, unknown> })
+        .properties;
+
+    expect(properties("generate_image")?.moderation).toBeDefined();
+    expect(properties("edit_image")?.moderation).toBeUndefined();
+  });
+
+  it("omits retired dall-e-3 values from the quality enum", async () => {
+    const tools = await advertisedTools("2020-12");
+    for (const name of ["generate_image", "edit_image"]) {
+      const properties = (tools.find((tool) => tool.name === name)?.inputSchema as {
+        properties?: Record<string, { enum?: string[] }>;
+      }).properties;
+      expect(properties?.quality?.enum, name).toEqual(["auto", "low", "medium", "high", "xhigh", "max"]);
+    }
+  });
 });
