@@ -103,4 +103,14 @@ describe("advertised tool schemas", () => {
     expect(properties("generate_image")?.moderation).toBeDefined();
     expect(properties("edit_image")?.moderation).toBeUndefined();
   });
+
+  it("omits retired dall-e-3 values from the quality enum", async () => {
+    const tools = await advertisedTools("2020-12");
+    for (const name of ["generate_image", "edit_image"]) {
+      const properties = (tools.find((tool) => tool.name === name)?.inputSchema as {
+        properties?: Record<string, { enum?: string[] }>;
+      }).properties;
+      expect(properties?.quality?.enum, name).toEqual(["auto", "low", "medium", "high", "xhigh", "max"]);
+    }
+  });
 });

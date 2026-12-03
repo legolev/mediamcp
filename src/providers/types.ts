@@ -17,11 +17,11 @@ export interface BaseImageRequest {
   model: string;
 }
 
-/** GPT-image output controls, honored by OpenAI-compatible /images/generations and /images/edits. */
+/** GPT-image output controls, honored by /images, /images/generations, and /images/edits. */
 export interface ImageOptionFields {
   /** Exact output size as WIDTHxHEIGHT, or "auto". */
   size?: string;
-  /** low/medium/high (xhigh/max on gpt-image-2.5), standard/hd (dall-e-3). */
+  /** auto/low/medium/high (plus xhigh/max on gpt-image-2+ models). */
   quality?: string;
   background?: string;
   outputFormat?: string;
@@ -39,7 +39,7 @@ export interface EditImageRequest extends BaseImageRequest, ImageOptionFields {
   imageUrls: string[];
   /** Optional mask image (data: or https: URL); transparent pixels mark editable areas. */
   maskUrl?: string;
-  /** "low" | "high": how closely to preserve the original input image(s). */
+  /** "low" | "high": how closely to preserve the original input image(s) (omitted for gpt-image-2+). */
   inputFidelity?: string;
 }
 

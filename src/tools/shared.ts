@@ -53,7 +53,7 @@ export const countField = z
   .default(1)
   .describe(`Number of variations to generate (1-${MAX_IMAGE_COUNT}, parallel requests, billed per image).`);
 
-// --- GPT-image output controls (OpenAI-compatible endpoints only) --------------
+// --- GPT-image output controls -------------------------------------------------
 
 export const sizeField = z
   .string()
@@ -61,15 +61,15 @@ export const sizeField = z
   .describe(
     "Exact output size as WIDTHxHEIGHT, e.g. '1536x864', or 'auto'. Width and height must be divisible " +
       "by 16 with a ratio between 1:3 and 3:1; standard sizes are 1024x1024, 1536x1024, 1024x1536. " +
-      "Honored by OpenAI-compatible /images/generations and /images/edits endpoints; ignored elsewhere.",
+      "Honored by /images, /images/generations, and /images/edits (explicit WIDTHxHEIGHT overrides aspect_ratio on /images); ignored on chat fallback.",
   );
 
 export const qualityField = z
-  .enum(["auto", "standard", "hd", "low", "medium", "high", "xhigh", "max"])
+  .enum(["auto", "low", "medium", "high", "xhigh", "max"])
   .optional()
   .describe(
-    "Output quality. GPT image models: low/medium/high, plus xhigh/max on gpt-image-2.5 models; " +
-      "dall-e-3: standard/hd. Honored by OpenAI-compatible /images endpoints; ignored elsewhere.",
+    "Output quality (auto/low/medium/high, plus xhigh/max on gpt-image-2+ models). " +
+      "Honored by /images, /images/generations, and /images/edits; ignored on chat fallback.",
   );
 
 export const backgroundField = z
@@ -106,7 +106,9 @@ export const maskField = z
 export const inputFidelityField = z
   .enum(["low", "high"])
   .optional()
-  .describe("How closely to preserve the original input image(s), on /images/edits (GPT image models).");
+  .describe(
+    "How closely to preserve the original input image(s), on /images/edits (gpt-image-1/1.5; omitted for gpt-image-2+).",
+  );
 
 // --- shared output schema for image tools --------------------------------------
 
