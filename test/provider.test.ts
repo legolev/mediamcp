@@ -152,6 +152,22 @@ describe("generateImage", () => {
     expect(autoBody.aspect_ratio).toBe("16:9");
   });
 
+  it("does not fall through to chat when /images or /images/generations returns 400", async () => {
+    mockFetch(jsonResponse(400, { error: { message: "content policy violation" } }));
+    const orProvider = new OpenAiCompatibleProvider(config);
+    await expect(orProvider.generateImage({ prompt: "x", model: "m" })).rejects.toThrow(/content policy violation/);
+    expect(calls.map((c) => new URL(c.url).pathname)).toEqual(["/api/v1/images"]);
+
+    calls = [];
+    mockFetch(
+      jsonResponse(404, {}),
+      jsonResponse(400, { error: { message: "rejected by safety system" } }),
+    );
+    const customProvider = new OpenAiCompatibleProvider(customConfig);
+    await expect(customProvider.generateImage({ prompt: "x", model: "m" })).rejects.toThrow(/rejected by safety system/);
+    expect(calls.map((c) => new URL(c.url).pathname)).toEqual(["/v1/images", "/v1/images/generations"]);
+  });
+
   it("falls back to chat/completions when image endpoints are missing, and remembers", async () => {
     const chatResponse = {
       choices: [{ message: { images: [{ image_url: { url: buildDataUrl("image/png", PNG_BYTES) } }] } }],
@@ -397,6 +413,21 @@ describe("editImage", () => {
         "/v1/chat/completions",
       ]);
     }
+  });
+
+  it("surfaces the source fetch error if chat is also 404 after skipping edits while probing", async () => {
+    mockFetch(
+      jsonResponse(404, {}), // /v1/images missing
+      jsonResponse(403, { error: "denied" }), // https source fails
+      jsonResponse(404, { error: "no chat route" }), // /v1/chat/completions missing
+    );
+    const provider = new OpenAiCompatibleProvider(customConfig);
+    const error = await provider
+      .editImage({ prompt: "p", model: "m", imageUrls: ["https://cdn.example.com/secret.png"] })
+      .catch((e: Error) => e);
+
+    expect(String(error)).toContain("Failed to fetch source image https://cdn.example.com: HTTP 403");
+    expect((error as { status?: number }).status).toBeUndefined();
   });
 
   /** Prime a custom-endpoint provider so `edits` is already the remembered edit strategy. */

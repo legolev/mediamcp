@@ -71,25 +71,31 @@ export class OpenAiCompatibleProvider implements MediaProvider {
     imageUrls: string[],
   ): Promise<GeneratedImage> {
     let lastError: unknown;
-    let skippedEditsForSource = false;
+    let skippedSourceError: SourceFetchError | null = null;
     for (let i = 0; i < strategies.length; i++) {
       const strategy = strategies[i]!;
       try {
         const image = await this.runImageStrategy(strategy, req, imageUrls);
-        if (!skippedEditsForSource) remember(strategy);
+        if (!skippedSourceError) remember(strategy);
         return image;
       } catch (error) {
         lastError = error;
-        if (i === strategies.length - 1) throw error;
+        const status = error instanceof MediaMcpError ? error.status : undefined;
+        const endpointMissing = status === 404 || status === 405;
+        if (i === strategies.length - 1) {
+          // If edits was skipped due to a source download failure and chat doesn't exist
+          // on this endpoint either, surface the original source fetch error rather than a
+          // misleading 404 on /chat/completions.
+          if (skippedSourceError && endpointMissing) throw skippedSourceError;
+          throw error;
+        }
         if (strategy === "edits" && error instanceof SourceFetchError) {
           // While probing, a host-side source download failure happens before /images/edits
           // is even called. Treat edits as inapplicable for this call, continue to chat with
           // the original URLs, and don't cache anything since /images/edits wasn't tested.
-          skippedEditsForSource = true;
+          skippedSourceError = error;
           continue;
         }
-        const status = error instanceof MediaMcpError ? error.status : undefined;
-        const endpointMissing = status === 404 || status === 405;
         // While probing, a gateway may reject multipart edits for a model it cannot
         // edit that way (400/415/422) or fail transiently (5xx); chat can still work.
         // Auth, credits, and rate limits stay fatal.
@@ -453,7 +459,8 @@ function backoffMs(attempt: number): number {
 /** Shared GPT-image controls: an OpenAI API body fragment (snake_case, skip unset). */
 function optionFields(req: GenerateImageRequest | EditImageRequest): JsonRecord {
   const body: JsonRecord = {};
-  if (req.size) body.size = req.size;
+  const size = req.size?.trim();
+  if (size) body.size = size;
   if (req.quality) body.quality = req.quality;
   if (req.background) body.background = req.background;
   if (req.outputFormat) body.output_format = req.outputFormat;

@@ -140,6 +140,32 @@ describe("fetchSourceImage", () => {
     expect(String(err)).toContain("timeout");
   });
 
+  it("wraps real mid-stream AbortSignal timeouts in a status-less MediaMcpError", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string | URL, init?: RequestInit) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(PNG_BYTES.slice(0, 4));
+            init?.signal?.addEventListener("abort", () => {
+              controller.error(init.signal?.reason ?? new Error("aborted"));
+            });
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }),
+    );
+
+    const err = await fetchSourceImage("https://cdn.example.com/stalled.png", {
+      redirect: "error",
+      timeoutMs: 25,
+    }).catch((e) => e);
+    expect(err).toBeInstanceOf(SourceFetchError);
+    expect(err).toBeInstanceOf(MediaMcpError);
+    expect((err as MediaMcpError).status).toBeUndefined();
+    expect(String(err)).toContain("Failed to fetch source image https://cdn.example.com:");
+  });
+
   it("reads a multi-chunk PNG stream cleanly", async () => {
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
