@@ -252,21 +252,105 @@ describe("editImage", () => {
     expect(new Uint8Array(await file.arrayBuffer())).toEqual(PNG_BYTES);
   });
 
-  it("rejects a source that is not an image instead of uploading it as image/png", async () => {
+  it("skips to chat without caching when an https source fails to download while probing", async () => {
+    const chatResponse = {
+      choices: [{ message: { images: [{ image_url: { url: buildDataUrl("image/png", PNG_BYTES) } }] } }],
+    };
     mockFetch(
-      jsonResponse(404, {}),
-      new Response("just text", { status: 200, headers: { "content-type": "image/png" } }),
+      jsonResponse(404, {}), // /v1/images missing
+      jsonResponse(403, { error: "hotlink blocked" }), // https source fetch fails during edits probe
+      jsonResponse(200, chatResponse), // /v1/chat/completions succeeds with original URL
+      jsonResponse(404, {}), // second call still probes /v1/images (nothing cached)
+      jsonResponse(200, { data: [{ b64_json: PNG_B64 }] }), // /v1/images/edits succeeds for data: source
     );
     const provider = new OpenAiCompatibleProvider(customConfig);
+    const source = "https://example.com/pic.png";
+    const image = await provider.editImage({ prompt: "make it night", model: "m", imageUrls: [source] });
+
+    expect(image.mime).toBe("image/png");
+    expect(calls.map((c) => new URL(c.url).pathname)).toEqual([
+      "/v1/images",
+      "/pic.png",
+      "/v1/chat/completions",
+    ]);
+    expect(bodyOf(calls[2]!).messages).toEqual([
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "make it night" },
+          { type: "image_url", image_url: { url: source } },
+        ],
+      },
+    ]);
+
+    // Because edits wasn't actually tested, chat was not cached — a subsequent edit still probes /images/edits.
+    await provider.editImage({ prompt: "again", model: "m", imageUrls: [buildDataUrl("image/png", PNG_BYTES)] });
+    expect(calls.map((c) => new URL(c.url).pathname)).toEqual([
+      "/v1/images",
+      "/pic.png",
+      "/v1/chat/completions",
+      "/v1/images",
+      "/v1/images/edits",
+    ]);
+  });
+
+  it("skips to chat without caching when an https source redirects, is non-image, or exceeds the cap while probing", async () => {
+    const chatResponse = {
+      choices: [{ message: { images: [{ image_url: { url: buildDataUrl("image/png", PNG_BYTES) } }] } }],
+    };
+    for (const sourceFailure of [
+      () => {
+        throw new TypeError("redirect mode is set to error");
+      },
+      () => new Response("not-an-image", { status: 200, headers: { "content-type": "image/avif" } }),
+      () =>
+        new Response(null, {
+          status: 200,
+          headers: { "content-length": String(MAX_SOURCE_BYTES + 1) },
+        }),
+    ]) {
+      calls = [];
+      mockFetch(jsonResponse(404, {}), sourceFailure, jsonResponse(200, chatResponse));
+      const provider = new OpenAiCompatibleProvider(customConfig);
+      const image = await provider.editImage({
+        prompt: "make it night",
+        model: "m",
+        imageUrls: ["https://example.com/pic.avif"],
+      });
+      expect(image.mime).toBe("image/png");
+      expect(calls.map((c) => new URL(c.url).pathname)).toEqual([
+        "/v1/images",
+        "/pic.avif",
+        "/v1/chat/completions",
+      ]);
+    }
+  });
+
+  /** Prime a custom-endpoint provider so `edits` is already the remembered edit strategy. */
+  async function rememberedEditsProvider(nextResponses: Array<Response | (() => Response)>) {
+    mockFetch(
+      jsonResponse(404, {}),
+      jsonResponse(200, { data: [{ b64_json: PNG_B64 }] }),
+      ...nextResponses,
+    );
+    const provider = new OpenAiCompatibleProvider(customConfig);
+    await provider.editImage({ prompt: "prime", model: "m", imageUrls: [buildDataUrl("image/png", PNG_BYTES)] });
+    calls = [];
+    return provider;
+  }
+
+  it("rejects a source that is not an image once edits is remembered instead of uploading it as image/png", async () => {
+    const provider = await rememberedEditsProvider([
+      new Response("just text", { status: 200, headers: { "content-type": "image/png" } }),
+    ]);
     await expect(
       provider.editImage({ prompt: "p", model: "m", imageUrls: ["https://cdn.example.com/notes.txt"] }),
     ).rejects.toThrow(/is not a PNG, JPEG, WebP, or GIF image/);
-    expect(calls).toHaveLength(2); // no multipart POST, no chat fallback
+    expect(calls).toHaveLength(1); // source fetch only; no multipart POST, no chat fallback
   });
 
-  it("reports a source download failure as a status-less MediaMcpError", async () => {
-    mockFetch(jsonResponse(404, {}), jsonResponse(403, { error: "denied" }));
-    const provider = new OpenAiCompatibleProvider(customConfig);
+  it("reports a source download failure as a status-less MediaMcpError once edits is remembered", async () => {
+    const provider = await rememberedEditsProvider([jsonResponse(403, { error: "denied" })]);
     const error = await provider
       .editImage({ prompt: "p", model: "m", imageUrls: ["https://cdn.example.com/secret.png"] })
       .catch((e: Error) => e);
@@ -274,27 +358,27 @@ describe("editImage", () => {
     expect(String(error)).toContain("Failed to fetch source image https://cdn.example.com: HTTP 403");
     expect(String(error)).not.toContain("openrouter.ai/keys");
     expect((error as { status?: number }).status).toBeUndefined();
-    expect(calls.map((c) => new URL(c.url).pathname)).toEqual(["/v1/images", "/secret.png"]);
+    expect(calls.map((c) => new URL(c.url).pathname)).toEqual(["/secret.png"]);
   });
 
-  it("does not silently fall back to chat when the source download 404s", async () => {
-    mockFetch(jsonResponse(404, {}), jsonResponse(404, {}));
-    const provider = new OpenAiCompatibleProvider(customConfig);
+  it("does not silently fall back to chat when the source download 404s once edits is remembered", async () => {
+    const provider = await rememberedEditsProvider([jsonResponse(404, {})]);
     await expect(
       provider.editImage({ prompt: "p", model: "m", imageUrls: ["https://cdn.example.com/gone.png"] }),
     ).rejects.toThrow(/Failed to fetch source image https:\/\/cdn\.example\.com: HTTP 404/);
-    expect(calls).toHaveLength(2); // no multipart POST, no chat fallback
+    expect(calls).toHaveLength(1); // source fetch only; no multipart POST, no chat fallback
   });
 
-  it("caps source downloads at MAX_SOURCE_BYTES", async () => {
+  it("caps source downloads at MAX_SOURCE_BYTES once edits is remembered", async () => {
     const tooBig = new Uint8Array(MAX_SOURCE_BYTES + 1);
     tooBig.set([0x89, 0x50, 0x4e, 0x47], 0); // valid PNG magic, still over the cap
-    mockFetch(jsonResponse(404, {}), new Response(tooBig, { status: 200, headers: { "content-type": "image/png" } }));
-    const provider = new OpenAiCompatibleProvider(customConfig);
+    const provider = await rememberedEditsProvider([
+      new Response(tooBig, { status: 200, headers: { "content-type": "image/png" } }),
+    ]);
     await expect(
       provider.editImage({ prompt: "p", model: "m", imageUrls: ["https://cdn.example.com/huge.png"] }),
     ).rejects.toThrow(/exceeds the 20 MB limit/);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
   });
 
   it("uploads mask and GPT-image controls on the multipart edits request", async () => {

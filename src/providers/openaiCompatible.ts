@@ -2,7 +2,7 @@ import type { Config } from "../config.js";
 import { CURATED_MODELS, MODELS_CACHE_TTL_MS } from "../constants.js";
 import { httpError, MediaMcpError } from "../errors.js";
 import { parseDataUrl, extensionForMime, sniffImageMime } from "../media/dataUrl.js";
-import { fetchSourceImage } from "../media/sources.js";
+import { fetchSourceImage, SourceFetchError } from "../media/sources.js";
 import type {
   Download,
   EditImageRequest,
@@ -70,14 +70,23 @@ export class OpenAiCompatibleProvider implements MediaProvider {
     imageUrls: string[],
   ): Promise<GeneratedImage> {
     let lastError: unknown;
+    let skippedEditsForSource = false;
     for (let i = 0; i < strategies.length; i++) {
       const strategy = strategies[i]!;
       try {
         const image = await this.runImageStrategy(strategy, req, imageUrls);
-        remember(strategy);
+        if (!skippedEditsForSource) remember(strategy);
         return image;
       } catch (error) {
         lastError = error;
+        if (i === strategies.length - 1) throw error;
+        if (strategy === "edits" && error instanceof SourceFetchError) {
+          // While probing, a host-side source download failure happens before /images/edits
+          // is even called. Treat edits as inapplicable for this call, continue to chat with
+          // the original URLs, and don't cache anything since /images/edits wasn't tested.
+          skippedEditsForSource = true;
+          continue;
+        }
         const status = error instanceof MediaMcpError ? error.status : undefined;
         const endpointMissing = status === 404 || status === 405;
         // While probing, a gateway may reject multipart edits for a model it cannot
@@ -86,7 +95,7 @@ export class OpenAiCompatibleProvider implements MediaProvider {
         const editsUnusable =
           strategy === "edits" &&
           (status === 400 || status === 415 || status === 422 || (status !== undefined && status >= 500));
-        if ((!endpointMissing && !editsUnusable) || i === strategies.length - 1) throw error;
+        if (!endpointMissing && !editsUnusable) throw error;
       }
     }
     throw lastError;
